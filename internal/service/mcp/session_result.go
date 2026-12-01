@@ -67,6 +67,13 @@ func (sr *sessionResult) invalidateOnError(err error) {
 // For stateful servers, it returns a persistent session from the SessionManager.
 // For stateless servers, it creates a new session that should be closed after use.
 func (m *MCPService) getSession(ctx context.Context, server *model.McpServer) (*sessionResult, error) {
+	m.serverConfigMu.RLock()
+	defer m.serverConfigMu.RUnlock()
+	// The caller may have loaded an old snapshot before a configuration update.
+	server, err := m.GetMcpServer(server.Name)
+	if err != nil {
+		return nil, err
+	}
 	if server.SessionMode == types.SessionModeStateful {
 		// Use the session manager for stateful sessions
 		mcpClient, err := m.sessionManager.GetOrCreateSession(ctx, server)

@@ -562,7 +562,7 @@ button:disabled {
   grid-template-columns: minmax(260px, 1fr) auto;
   align-items: center;
   gap: 20px;
-  min-width: 790px;
+  min-width: 868px;
   width: 100%;
 }
 
@@ -603,7 +603,7 @@ button:disabled {
 
 .server-row-meta {
   display: grid;
-  grid-template-columns: 160px 100px 80px 90px 36px;
+  grid-template-columns: 160px 100px 80px 70px 90px 36px;
   align-items: center;
   gap: 8px;
   flex: 0 0 auto;
@@ -1153,6 +1153,12 @@ button:disabled {
   color: var(--muted);
 }
 
+.form-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .form-input {
   width: 100%;
 }
@@ -1370,11 +1376,11 @@ button:disabled {
   }
 
   .server-row-layout {
-    min-width: 790px;
+    min-width: 868px;
   }
 
   .server-row-meta {
-    grid-template-columns: 160px 100px 80px 90px 36px;
+    grid-template-columns: 160px 100px 80px 70px 90px 36px;
   }
 
   .nav-list {

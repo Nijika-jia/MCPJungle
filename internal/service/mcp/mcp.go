@@ -38,6 +38,9 @@ type MCPService struct {
 	// toolInstances keeps track of all the in-memory mcp.Tool instances, keyed by their unique names.
 	toolInstances map[string]mcp.Tool
 	mu            sync.RWMutex
+	// ponytail: one lock makes edits wait for session creation across all servers;
+	// use per-server locks if concurrent connection setup causes noticeable delays.
+	serverConfigMu sync.RWMutex
 
 	// toolDeletionCallback is a callback that gets invoked when one or more tools is removed
 	// (deregistered or disabled) from mcpjungle.

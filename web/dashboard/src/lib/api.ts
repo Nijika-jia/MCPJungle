@@ -10,6 +10,7 @@ import type {
   DashboardServersResponse,
   DashboardToolGroupsResponse,
   DashboardToolsResponse,
+  DashboardUpdateServerInput,
 } from "./types";
 
 async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
@@ -21,7 +22,7 @@ async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!response.ok) {
-    let message = `Request failed: ${response.status}`;
+    let message = `请求失败：${response.status}`;
     try {
       const payload = (await response.json()) as { error?: string };
       if (payload.error) {
@@ -54,6 +55,12 @@ export const api = {
     }),
   getOAuthSession: (sessionID: string) =>
     requestJSON<DashboardOAuthSessionResponse>(`/api/dashboard/oauth/session/${encodeURIComponent(sessionID)}`),
+  updateServer: (name: string, body: DashboardUpdateServerInput) =>
+    requestJSON(`/api/dashboard/servers/${encodeURIComponent(name)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   createToolGroup: (body: DashboardCreateToolGroupInput) =>
     requestJSON("/api/dashboard/tool-groups", {
       method: "POST",

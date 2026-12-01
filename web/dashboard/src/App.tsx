@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
+import type { ClipboardEvent as ReactClipboardEvent } from "react";
 import logoUrl from "@repo-assets/logo.png";
 import { api } from "@/lib/api";
 import type {
@@ -18,12 +19,14 @@ import type {
   DashboardToolGroupsResponse,
   DashboardTool,
   DashboardToolsResponse,
+  DashboardUpdateServerInput,
 } from "@/lib/types";
 import { CopyButton } from "@/components/CopyButton";
 import { EmptyStateCard } from "@/components/EmptyStateCard";
 import { NavSidebar } from "@/components/NavSidebar";
 import { SectionCard } from "@/components/SectionCard";
 import { StatusBadge } from "@/components/StatusBadge";
+import { parseMcpConfig } from "@/lib/mcpConfigImport";
 
 function TrashIcon() {
   return (
@@ -100,27 +103,27 @@ interface SchemaFieldSummary {
 
 const sectionMeta: Record<AppSection, { title: string; subtitle: string }> = {
   servers: {
-    title: "Servers",
+    title: "服务器",
     subtitle: "",
   },
   tools: {
-    title: "Tools",
-    subtitle: "All discovered tools across registered servers.",
+    title: "工具",
+    subtitle: "查看已注册服务器发现的全部工具。",
   },
   tool_groups: {
-    title: "Tool Groups",
+    title: "工具组",
     subtitle: "",
   },
   prompts: {
-    title: "Prompts",
-    subtitle: "Prompt templates currently exposed through MCPJungle.",
+    title: "提示词",
+    subtitle: "MCPJungle 当前提供的提示词模板。",
   },
   resources: {
-    title: "Resources",
-    subtitle: "Resources registered and proxied through the gateway.",
+    title: "资源",
+    subtitle: "已注册并通过网关代理的资源。",
   },
   diagnostics: {
-    title: "System Info",
+    title: "系统信息",
     subtitle: "",
   },
 };
@@ -137,31 +140,31 @@ function shortVersion(version?: string) {
 }
 
 function transportLabel(value?: string) {
-  return value ? value.split("_").join(" ") : "unknown";
+  return value ? value.split("_").join(" ") : "未知";
 }
 
 function toolDescription(tool: DashboardTool) {
-  return tool.description || "No description";
+  return tool.description || "暂无描述";
 }
 
 function promptDescription(prompt: DashboardPrompt) {
-  return prompt.description || "No description";
+  return prompt.description || "暂无描述";
 }
 
 function resourceDescription(resource: DashboardResource) {
-  return resource.description || "No description";
+  return resource.description || "暂无描述";
 }
 
 function prettyJSON(value?: Record<string, unknown>) {
   if (!value) {
-    return "No schema available.";
+    return "暂无可用的结构。";
   }
   return JSON.stringify(value, null, 2);
 }
 
 function prettyPromptArguments(value?: Array<Record<string, unknown>>) {
   if (!value || value.length === 0) {
-    return "No arguments";
+    return "暂无参数";
   }
   return JSON.stringify(value, null, 2);
 }
@@ -203,13 +206,13 @@ function formatSchemaValue(value: unknown) {
 function schemaNote(schema: Record<string, unknown>) {
   const notes: string[] = [];
   if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
-    notes.push(`${schema.oneOf.length} oneOf variants`);
+    notes.push(`${schema.oneOf.length} 种 oneOf 变体`);
   }
   if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-    notes.push(`${schema.anyOf.length} anyOf variants`);
+    notes.push(`${schema.anyOf.length} 种 anyOf 变体`);
   }
   if (schema.additionalProperties === true) {
-    notes.push("additional properties allowed");
+    notes.push("允许额外属性");
   }
   return notes.join(", ");
 }
@@ -403,18 +406,27 @@ function splitArgs(input: string) {
 
 function getRegisterValidationError(form: RegisterServerFormState) {
   if (!form.name.trim()) {
-    return "Server name is required.";
+    return "必须填写服务器名称。";
   }
   if (form.transport === "stdio" && !form.command.trim()) {
-    return "Command is required for stdio servers.";
+    return "stdio 服务器必须填写启动命令。";
   }
   if ((form.transport === "streamable_http" || form.transport === "sse") && !form.url.trim()) {
-    return "Target URL is required for HTTP and SSE servers.";
+    return "HTTP 和 SSE 服务器必须填写目标网址。";
   }
   return "";
 }
 
-function buildRegisterPayload(form: RegisterServerFormState): DashboardRegisterServerInput {
+function sessionModeLabel(value?: string) {
+  if (value === "stateless") return "调用时启动并关闭（stateless）";
+  if (value === "stateful") return "首次调用启动后保持连接（stateful）";
+  return value || "未知";
+}
+
+function buildRegisterPayload(
+  form: RegisterServerFormState,
+  importedServer?: DashboardRegisterServerInput,
+): DashboardRegisterServerInput {
   const payload: DashboardRegisterServerInput = {
     name: form.name.trim(),
     description: form.description.trim(),
@@ -424,7 +436,10 @@ function buildRegisterPayload(form: RegisterServerFormState): DashboardRegisterS
 
   if (form.transport === "stdio") {
     payload.command = form.command.trim();
-    payload.args = splitArgs(form.args_text);
+    payload.args =
+      importedServer?.transport === "stdio" && form.args_text === (importedServer.args ?? []).join("\n")
+        ? [...(importedServer.args ?? [])]
+        : splitArgs(form.args_text);
     const env = rowsToMap(form.env_rows);
     if (Object.keys(env).length > 0) {
       payload.env = env;
@@ -440,6 +455,66 @@ function buildRegisterPayload(form: RegisterServerFormState): DashboardRegisterS
     const headers = rowsToMap(form.header_rows);
     if (Object.keys(headers).length > 0) {
       payload.headers = headers;
+    }
+  }
+  return payload;
+}
+
+function createEditServerForm(server: DashboardServer): RegisterServerFormState {
+  const summary = server.config_summary;
+  return {
+    ...createInitialRegisterForm(),
+    name: server.name,
+    description: summary.description ?? "",
+    transport: server.transport as RegisterServerFormState["transport"],
+    session_mode: summary.session_mode === "stateful" ? "stateful" : "stateless",
+    command: summary.command ?? "",
+    env_rows: summary.env_keys?.map((key) => ({ key, value: "" })) ?? [],
+    header_rows: summary.header_keys?.map((key) => ({ key, value: "" })) ?? [],
+  };
+}
+
+function rowsToPatch(rows: KeyValueRow[], savedKeys: string[] = [], headers = false) {
+  const normalize = (key: string) => headers ? key.toLowerCase() : key;
+  const saved = new Set(savedKeys.map(normalize));
+  const keys = new Set(rows.map((row) => normalize(row.key.trim())).filter(Boolean));
+  const patch: Record<string, string | null> = Object.fromEntries(
+    savedKeys.filter((key) => !keys.has(normalize(key))).map((key) => [key, null]),
+  );
+  rows.forEach((row) => {
+    const key = row.key.trim();
+    if (key && (!saved.has(normalize(key)) || row.value !== "")) patch[key] = row.value;
+  });
+  return patch;
+}
+
+function buildUpdatePayload(
+  form: RegisterServerFormState,
+  server: DashboardServer,
+  replaceArgs: boolean,
+  clearBearerToken: boolean,
+  clearAuthorizationHeader = false,
+): DashboardUpdateServerInput {
+  const payload: DashboardUpdateServerInput = {
+    description: form.description.trim(),
+    session_mode: form.session_mode,
+  };
+  if (form.transport === "stdio") {
+    payload.command = form.command.trim();
+    if (replaceArgs) payload.args = splitArgs(form.args_text);
+    payload.env = rowsToPatch(form.env_rows, server.config_summary.env_keys);
+  } else {
+    if (form.url.trim()) payload.url = form.url.trim();
+    if (clearBearerToken) payload.bearer_token = "";
+    else if (form.bearer_token.trim()) payload.bearer_token = form.bearer_token.trim();
+    if (form.transport === "streamable_http") {
+      payload.headers = rowsToPatch(form.header_rows, server.config_summary.header_keys, true);
+      if (clearAuthorizationHeader) {
+        for (const key of Object.keys(payload.headers)) {
+          if (key.toLowerCase() === "authorization") delete payload.headers[key];
+        }
+        payload.headers.Authorization = null;
+      }
     }
   }
   return payload;
@@ -470,8 +545,16 @@ export default function App() {
   const [expandedToolGroup, setExpandedToolGroup] = useState<string | null>(null);
   const [expandedPrompt, setExpandedPrompt] = useState<string | null>(null);
   const [registerOpen, setRegisterOpen] = useState(false);
+  const [editingServer, setEditingServer] = useState<DashboardServer | null>(null);
+  const [replaceArgs, setReplaceArgs] = useState(false);
+  const [clearBearerToken, setClearBearerToken] = useState(false);
+  const [clearAuthorizationHeader, setClearAuthorizationHeader] = useState(false);
   const [registerForm, setRegisterForm] = useState<RegisterServerFormState>(createInitialRegisterForm());
   const [registerError, setRegisterError] = useState("");
+  const [mcpConfigText, setMcpConfigText] = useState("");
+  const [mcpConfigError, setMcpConfigError] = useState("");
+  const [importedServers, setImportedServers] = useState<DashboardRegisterServerInput[]>([]);
+  const [selectedImportedServer, setSelectedImportedServer] = useState(0);
   const [registerOAuth, setRegisterOAuth] = useState<RegisterOAuthState | null>(null);
   const [toolGroupOpen, setToolGroupOpen] = useState(false);
   const [toolGroupForm, setToolGroupForm] = useState<ToolGroupFormState>(createInitialToolGroupForm());
@@ -505,7 +588,7 @@ export default function App() {
       );
       setLoadState("ready");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Unknown error";
+      const message = error instanceof Error ? error.message : "未知错误";
       setErrorMessage(message);
       setLoadState("error");
     }
@@ -613,7 +696,7 @@ export default function App() {
       await loadDashboardData(true);
       setFeedback({ tone: "success", message: successMessage });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Request failed";
+      const message = error instanceof Error ? error.message : "请求失败";
       setFeedback({ tone: "error", message });
       throw error;
     } finally {
@@ -650,16 +733,89 @@ export default function App() {
     });
   }
 
+  function applyImportedServer(server: DashboardRegisterServerInput) {
+    setRegisterForm({
+      name: server.name,
+      description: server.description ?? "",
+      transport: server.transport,
+      session_mode: server.session_mode ?? "stateless",
+      command: server.command ?? "",
+      args_text: server.args?.join("\n") ?? "",
+      env_rows: server.env
+        ? Object.entries(server.env).map(([key, value]) => ({ key, value }))
+        : [createEmptyPair()],
+      url: server.url ?? "",
+      bearer_token: server.bearer_token ?? "",
+      header_rows: server.headers
+        ? Object.entries(server.headers).map(([key, value]) => ({ key, value }))
+        : [createEmptyPair()],
+    });
+    setRegisterError("");
+  }
+
+  function handleImportedServerSelect(index: number) {
+    setSelectedImportedServer(index);
+    const server = importedServers[index];
+    if (server) applyImportedServer(server);
+  }
+
+  function importMcpConfig(text: string) {
+    try {
+      const servers = parseMcpConfig(text);
+      setImportedServers(servers);
+      setSelectedImportedServer(0);
+      if (servers[0]) applyImportedServer(servers[0]);
+      setMcpConfigError("");
+    } catch (error) {
+      setImportedServers([]);
+      setSelectedImportedServer(0);
+      setMcpConfigError(error instanceof Error ? error.message : "配置无法识别。");
+    }
+  }
+
+  function handleMcpConfigPaste(event: ReactClipboardEvent<HTMLTextAreaElement>) {
+    event.preventDefault();
+    const text = event.clipboardData.getData("text");
+    setMcpConfigText(text);
+    importMcpConfig(text);
+  }
+
   function openRegisterModal() {
+    if (isBusy("register-server")) return;
+    setEditingServer(null);
+    setReplaceArgs(false);
+    setClearBearerToken(false);
+    setClearAuthorizationHeader(false);
     setRegisterForm(createInitialRegisterForm());
     setRegisterError("");
+    setMcpConfigText("");
+    setMcpConfigError("");
+    setImportedServers([]);
+    setSelectedImportedServer(0);
     setRegisterOAuth(null);
     setRegisterOpen(true);
   }
 
+  function openEditServerModal(server: DashboardServer) {
+    if (isBusy("register-server")) return;
+    openRegisterModal();
+    setEditingServer(server);
+    setRegisterForm(createEditServerForm(server));
+  }
+
   function closeRegisterModal() {
+    if (isBusy("register-server")) return;
+    resetRegisterModal();
+  }
+
+  function resetRegisterModal() {
+    setEditingServer(null);
     setRegisterOpen(false);
     setRegisterError("");
+    setMcpConfigText("");
+    setMcpConfigError("");
+    setImportedServers([]);
+    setSelectedImportedServer(0);
     setRegisterOAuth(null);
     setRegisterForm(createInitialRegisterForm());
   }
@@ -700,7 +856,10 @@ export default function App() {
   }
 
   async function submitRegisterServer() {
-    const validationError = getRegisterValidationError(registerForm);
+    const validationError = getRegisterValidationError({
+      ...registerForm,
+      url: registerForm.url || editingServer?.config_summary.target || "",
+    });
     if (validationError) {
       setRegisterError(validationError);
       return;
@@ -710,7 +869,14 @@ export default function App() {
     try {
       setFeedback(null);
       setBusy("register-server", true);
-      const response = await api.registerServer(buildRegisterPayload(registerForm));
+      if (editingServer) {
+        await api.updateServer(editingServer.name, buildUpdatePayload(registerForm, editingServer, replaceArgs, clearBearerToken, clearAuthorizationHeader));
+        await loadDashboardData(true);
+        setFeedback({ tone: "success", message: `已更新服务器“${editingServer.name}”，后续调用将使用新配置。` });
+        resetRegisterModal();
+        return;
+      }
+      const response = await api.registerServer(buildRegisterPayload(registerForm, importedServers[selectedImportedServer]));
       if (response.authorization_required) {
         setRegisterOAuth({
           authorization: response.authorization_required,
@@ -721,10 +887,10 @@ export default function App() {
         return;
       }
       await loadDashboardData(true);
-      setFeedback({ tone: "success", message: `Server ${registerForm.name.trim()} registered.` });
-      closeRegisterModal();
+      setFeedback({ tone: "success", message: `已注册服务器“${registerForm.name.trim()}”。` });
+      resetRegisterModal();
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Request failed";
+      const message = error instanceof Error ? error.message : "请求失败";
       setRegisterError(message);
       setFeedback({ tone: "error", message });
     } finally {
@@ -772,7 +938,7 @@ export default function App() {
           }
           setFeedback({
             tone: "success",
-            message: `Server ${response.server_name ?? registerForm.name.trim()} registered.`,
+            message: `已注册服务器“${response.server_name ?? registerForm.name.trim()}”。`,
           })
           closeRegisterModal()
           return
@@ -783,7 +949,7 @@ export default function App() {
             ? {
                 ...current,
                 hasOpenedBrowser: false,
-                error: response.error || "OAuth authorization could not be completed. Start registration again.",
+                error: response.error || "OAuth 授权未完成，请重新注册。",
               }
             : current,
         )
@@ -791,7 +957,7 @@ export default function App() {
         if (cancelled) {
           return
         }
-        const message = error instanceof Error ? error.message : "Failed to check OAuth authorization state."
+        const message = error instanceof Error ? error.message : "检查 OAuth 授权状态失败。"
         setRegisterOAuth((current) =>
           current
             ? {
@@ -822,13 +988,13 @@ export default function App() {
       async () => {
         await api.setServerEnabled(server.name, nextEnabled);
       },
-      `${server.name} ${nextEnabled ? "enabled" : "disabled"}.`,
+      `${server.name} 已${nextEnabled ? "启用" : "停用"}。`,
     );
   }
 
   async function deleteServer(server: DashboardServer) {
     const confirmed = window.confirm(
-      `Delete server "${server.name}"? This removes the registration and all discovered tools, prompts, and resources from MCPJungle.`,
+      `确定删除服务器“${server.name}”吗？这会移除注册信息以及 MCPJungle 中发现的工具、提示词和资源。`,
     );
     if (!confirmed) {
       return;
@@ -838,7 +1004,7 @@ export default function App() {
       async () => {
         await api.deleteServer(server.name);
       },
-      `${server.name} deleted.`,
+      `已删除服务器“${server.name}”。`,
     );
     if (expandedServer === server.name) {
       setExpandedServer(null);
@@ -852,7 +1018,7 @@ export default function App() {
       async () => {
         await api.setToolEnabled(tool.canonical_name, nextEnabled);
       },
-      `${tool.canonical_name} ${nextEnabled ? "enabled" : "disabled"}.`,
+      `${tool.canonical_name} 已${nextEnabled ? "启用" : "停用"}。`,
     );
   }
 
@@ -863,22 +1029,22 @@ export default function App() {
       async () => {
         await api.setPromptEnabled(prompt.canonical_name, nextEnabled);
       },
-      `${prompt.canonical_name} ${nextEnabled ? "enabled" : "disabled"}.`,
+      `${prompt.canonical_name} 已${nextEnabled ? "启用" : "停用"}。`,
     );
   }
 
   async function submitToolGroup() {
     const name = toolGroupForm.name.trim();
     if (!name) {
-      setToolGroupError("Group name is required.");
+      setToolGroupError("必须填写工具组名称。");
       return;
     }
     if (toolGroupForm.selectedTools.length === 0) {
-      setToolGroupError("Select at least one tool.");
+      setToolGroupError("请至少选择一个工具。");
       return;
     }
     if ((data.toolGroups?.tool_groups ?? []).some((group) => group.name === name)) {
-      setToolGroupError("A tool group with that name already exists.");
+      setToolGroupError("已存在同名工具组。");
       return;
     }
 
@@ -893,11 +1059,11 @@ export default function App() {
       };
       await api.createToolGroup(payload);
       await loadDashboardData(true);
-      setFeedback({ tone: "success", message: `Tool group ${name} created.` });
+      setFeedback({ tone: "success", message: `已创建工具组“${name}”。` });
       closeToolGroupModal();
       setSection("tool_groups");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Request failed";
+      const message = error instanceof Error ? error.message : "请求失败";
       setToolGroupError(message);
       setFeedback({ tone: "error", message });
     } finally {
@@ -906,7 +1072,7 @@ export default function App() {
   }
 
   async function deleteToolGroup(group: DashboardToolGroup) {
-    const confirmed = window.confirm(`Delete tool group "${group.name}"?`);
+    const confirmed = window.confirm(`确定删除工具组“${group.name}”吗？`);
     if (!confirmed) {
       return;
     }
@@ -915,7 +1081,7 @@ export default function App() {
       async () => {
         await api.deleteToolGroup(group.name);
       },
-      `${group.name} deleted.`,
+      `已删除工具组“${group.name}”。`,
     );
     if (expandedToolGroup === group.name) {
       setExpandedToolGroup(null);
@@ -935,13 +1101,13 @@ export default function App() {
           </div>
           <div className="topbar-meta">
             {overview?.version ? (
-              <span className="version-chip">{`Server version ${shortVersion(overview.version)}`}</span>
+              <span className="version-chip">{`服务器版本 ${shortVersion(overview.version)}`}</span>
             ) : null}
             {overview?.endpoints[0] ? (
               <div className="topbar-endpoint">
-                <span className="topbar-endpoint-label">Endpoint</span>
+                <span className="topbar-endpoint-label">接入地址</span>
                 <code title={overview.endpoints[0].url}>{overview.endpoints[0].url}</code>
-                <CopyButton ariaLabel="Copy endpoint" title="Copy endpoint" value={overview.endpoints[0].url} />
+                <CopyButton ariaLabel="复制接入地址" title="复制接入地址" value={overview.endpoints[0].url} />
               </div>
             ) : null}
           </div>
@@ -949,22 +1115,22 @@ export default function App() {
 
         {feedback ? (
           <section className={`feedback-banner feedback-${feedback.tone}`}>
-            <strong>{feedback.tone === "success" ? "Updated" : "Request failed"}</strong>
+            <strong>{feedback.tone === "success" ? "已更新" : "请求失败"}</strong>
             <span>{feedback.message}</span>
           </section>
         ) : null}
 
         {loadState === "loading" ? (
           <section className="loading-screen panel">
-            <h2>Loading dashboard</h2>
-            <p>Querying local MCPJungle state, servers, tools, prompts, and resources.</p>
+            <h2>正在加载控制台</h2>
+            <p>正在读取本地 MCPJungle 的服务器、工具、提示词和资源。</p>
           </section>
         ) : null}
 
         {loadState === "error" ? (
           <section className="loading-screen panel error-screen">
-            <h2>Dashboard API unavailable</h2>
-            <p>Failed to load dashboard data from the local server.</p>
+            <h2>控制台接口不可用</h2>
+            <p>无法从本地服务加载控制台数据。</p>
             <code>{errorMessage}</code>
           </section>
         ) : null}
@@ -976,37 +1142,37 @@ export default function App() {
                 {overview ? (
                   <section className="dense-metrics-grid">
                     <div className="metric-card compact-metric">
-                      <span>Servers</span>
+                      <span>服务器</span>
                       <strong>{overview.server_count}</strong>
                     </div>
                     <div className="metric-card compact-metric">
-                      <span>Tools</span>
+                      <span>工具</span>
                       <strong>{overview.tool_count}</strong>
                     </div>
                     <div className="metric-card compact-metric">
-                      <span>Prompts</span>
+                      <span>提示词</span>
                       <strong>{overview.prompt_count}</strong>
                     </div>
                     <div className="metric-card compact-metric">
-                      <span>Resources</span>
+                      <span>资源</span>
                       <strong>{overview.resource_count}</strong>
                     </div>
                   </section>
                 ) : null}
 
                 <SectionCard
-                  title="Servers"
-                  subtitle="Registered MCP servers"
+                  title="服务器"
+                  subtitle="已注册的 MCP 服务器"
                   action={
                     <div className="toolbar-cluster">
                       <input
                         className="table-filter compact-filter"
                         onChange={(event) => setServerFilter(event.target.value)}
-                        placeholder="Search servers"
+                        placeholder="搜索服务器"
                         value={serverFilter}
                       />
                       <button className="primary-action" onClick={openRegisterModal} type="button">
-                        + Add Server
+                        + 添加服务器
                       </button>
                     </div>
                   }
@@ -1042,12 +1208,22 @@ export default function App() {
                                   </div>
                                   <div className="server-meta-cell">
                                     <StatusBadge
-                                      text={server.enabled ? "Enabled" : "Disabled"}
+                                      text={server.enabled ? "已启用" : "已停用"}
                                       tone={server.enabled ? "good" : "muted"}
                                     />
                                   </div>
                                   <div className="server-meta-cell server-tool-count">
-                                    <strong>{server.tool_count} tools</strong>
+                                    <strong>{server.tool_count} 个工具</strong>
+                                  </div>
+                                  <div className="server-meta-cell">
+                                    <button
+                                      aria-label={`编辑服务器 ${server.name}`}
+                                      className="secondary-action server-action-button"
+                                      onClick={() => openEditServerModal(server)}
+                                      type="button"
+                                    >
+                                      编辑
+                                    </button>
                                   </div>
                                   <div className="server-meta-cell">
                                     <button
@@ -1057,19 +1233,19 @@ export default function App() {
                                       type="button"
                                     >
                                       {isBusy(`server-toggle:${server.name}`)
-                                        ? "Saving..."
+                                        ? "保存中..."
                                         : server.enabled
-                                          ? "Disable"
-                                          : "Enable"}
+                                          ? "停用"
+                                          : "启用"}
                                     </button>
                                   </div>
                                   <div className="server-meta-cell">
                                     <button
-                                      aria-label="Delete server"
+                                      aria-label="删除服务器"
                                       className="danger-action server-action-button icon-button danger-icon-button"
                                       disabled={isBusy(`server-delete:${server.name}`)}
                                       onClick={() => void deleteServer(server)}
-                                      title="Delete server"
+                                      title="删除服务器"
                                       type="button"
                                     >
                                       <TrashIcon />
@@ -1082,24 +1258,24 @@ export default function App() {
                               <div className="server-detail">
                                 {!server.enabled ? (
                                   <p className="detail-note">
-                                    This server is registered but currently not exposed to MCP clients.
+                                    此服务器已注册，但当前未向 MCP 客户端提供。
                                   </p>
                                 ) : null}
                                 <dl>
                                   <div>
-                                    <dt>Target</dt>
+                                    <dt>目标</dt>
                                     <dd>
                                       <div className="detail-copy-row">
                                         <code className="detail-target-code">
                                           {server.config_summary.target ??
                                             server.config_summary.command ??
-                                            "Unknown"}
+                                            "未知"}
                                         </code>
                                         {server.config_summary.target ||
                                         server.config_summary.command ? (
                                           <CopyButton
-                                            ariaLabel="Copy target"
-                                            title="Copy target"
+                                            ariaLabel="复制目标"
+                                            title="复制目标"
                                             value={
                                               server.config_summary.target ??
                                               server.config_summary.command ??
@@ -1111,21 +1287,21 @@ export default function App() {
                                     </dd>
                                   </div>
                                   <div>
-                                    <dt>Session mode</dt>
+                                    <dt>连接生命周期</dt>
                                     <dd>
-                                      <code>{server.config_summary.session_mode ?? "Unknown"}</code>
+                                      <code>{sessionModeLabel(server.config_summary.session_mode)}</code>
                                     </dd>
                                   </div>
                                   <div>
-                                    <dt>Header keys</dt>
+                                    <dt>请求头键</dt>
                                     <dd>
-                                      <code>{server.config_summary.header_keys?.join(", ") || "None"}</code>
+                                      <code>{server.config_summary.header_keys?.join(", ") || "无"}</code>
                                     </dd>
                                   </div>
                                   <div>
-                                    <dt>Env keys</dt>
+                                    <dt>环境变量键</dt>
                                     <dd>
-                                      <code>{server.config_summary.env_keys?.join(", ") || "None"}</code>
+                                      <code>{server.config_summary.env_keys?.join(", ") || "无"}</code>
                                     </dd>
                                   </div>
                                 </dl>
@@ -1142,14 +1318,14 @@ export default function App() {
 
             {section === "tools" && data.tools ? (
               <SectionCard
-                title="Tools"
-                subtitle="Discovered tools across registered servers"
+                title="工具"
+                subtitle="已注册服务器发现的工具"
                 action={
                   <div className="toolbar-cluster">
                     <input
                       className="table-filter compact-filter"
                       onChange={(event) => setToolFilter(event.target.value)}
-                      placeholder="Search tools"
+                      placeholder="搜索工具"
                       value={toolFilter}
                     />
                     <select
@@ -1157,7 +1333,7 @@ export default function App() {
                       onChange={(event) => setToolServerFilter(event.target.value)}
                       value={toolServerFilter}
                     >
-                      <option value="all">All servers</option>
+                      <option value="all">全部服务器</option>
                       {uniqueToolServers.map((server) => (
                         <option key={server} value={server}>
                           {server}
@@ -1175,12 +1351,12 @@ export default function App() {
                       <thead>
                         <tr>
                           <th aria-hidden="true" className="expand-column"></th>
-                          <th>Tool</th>
-                          <th>Canonical name</th>
-                          <th>Server</th>
-                          <th>Description</th>
-                          <th>Status</th>
-                          <th>Actions</th>
+                          <th>工具</th>
+                          <th>规范名称</th>
+                          <th>服务器</th>
+                          <th>描述</th>
+                          <th>状态</th>
+                          <th>操作</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1217,11 +1393,11 @@ export default function App() {
                                 <td>
                                   <div className="tool-state-line">
                                     <StatusBadge
-                                      text={tool.enabled ? "Enabled" : "Disabled"}
+                                      text={tool.enabled ? "已启用" : "已停用"}
                                       tone={tool.enabled ? "good" : "muted"}
                                     />
                                     {!tool.server_enabled ? (
-                                      <StatusBadge text="Server disabled" tone="warn" />
+                                      <StatusBadge text="服务器已停用" tone="warn" />
                                     ) : null}
                                   </div>
                                 </td>
@@ -1231,8 +1407,8 @@ export default function App() {
                                     onClick={(event) => event.stopPropagation()}
                                   >
                                     <CopyButton
-                                      ariaLabel="Copy canonical name"
-                                      title="Copy canonical name"
+                                      ariaLabel="复制规范名称"
+                                      title="复制规范名称"
                                       value={tool.canonical_name}
                                     />
                                     <button
@@ -1242,10 +1418,10 @@ export default function App() {
                                       type="button"
                                     >
                                       {isBusy(`tool-toggle:${tool.canonical_name}`)
-                                        ? "Saving..."
+                                        ? "保存中..."
                                         : tool.enabled
-                                          ? "Disable"
-                                          : "Enable"}
+                                          ? "停用"
+                                          : "启用"}
                                     </button>
                                   </div>
                                 </td>
@@ -1255,19 +1431,19 @@ export default function App() {
                                   <td className="tool-expanded-cell" colSpan={7}>
                                     <div className="tool-detail-panel">
                                       <div className="tool-detail-header">
-                                        <p className="panel-label">Tool details</p>
+                                        <p className="panel-label">工具详情</p>
                                       </div>
 
                                       <dl className="tool-detail-meta">
                                         <div className="tool-detail-description">
-                                          <dt>Description</dt>
+                                          <dt>描述</dt>
                                           <dd>{toolDescription(tool)}</dd>
                                         </div>
                                       </dl>
 
                                       <div className="tool-schema-section">
                                         <div className="tool-schema-header">
-                                          <h4>Input fields</h4>
+                                          <h4>输入字段</h4>
                                         </div>
                                         {fields.length > 0 ? (
                                           <div className="schema-field-list">
@@ -1281,18 +1457,18 @@ export default function App() {
                                                 </div>
                                                 <dl className="schema-field-meta">
                                                   <div>
-                                                    <dt>Required</dt>
-                                                    <dd>{field.required ? "yes" : "no"}</dd>
+                                                    <dt>必填</dt>
+                                                    <dd>{field.required ? "是" : "否"}</dd>
                                                   </div>
                                                   {field.description ? (
                                                     <div>
-                                                      <dt>Description</dt>
+                                                      <dt>描述</dt>
                                                       <dd>{field.description}</dd>
                                                     </div>
                                                   ) : null}
                                                   {field.enumValues?.length ? (
                                                     <div>
-                                                      <dt>Enum</dt>
+                                                      <dt>枚举</dt>
                                                       <dd>
                                                         <code>{field.enumValues.join(", ")}</code>
                                                       </dd>
@@ -1300,7 +1476,7 @@ export default function App() {
                                                   ) : null}
                                                   {field.defaultValue ? (
                                                     <div>
-                                                      <dt>Default</dt>
+                                                      <dt>默认值</dt>
                                                       <dd>
                                                         <code>{field.defaultValue}</code>
                                                       </dd>
@@ -1308,7 +1484,7 @@ export default function App() {
                                                   ) : null}
                                                   {field.note ? (
                                                     <div>
-                                                      <dt>Notes</dt>
+                                                      <dt>备注</dt>
                                                       <dd>{field.note}</dd>
                                                     </div>
                                                   ) : null}
@@ -1317,16 +1493,16 @@ export default function App() {
                                             ))}
                                           </div>
                                         ) : (
-                                          <p className="empty-inline">No structured input fields were provided.</p>
+                                          <p className="empty-inline">没有提供结构化输入字段。</p>
                                         )}
                                       </div>
 
                                       <details className="raw-schema-disclosure">
-                                        <summary>Raw schema</summary>
+                                        <summary>原始结构</summary>
                                         <div className="raw-schema-code-wrap">
                                           <CopyButton
-                                            ariaLabel="Copy raw schema"
-                                            title="Copy raw schema"
+                                            ariaLabel="复制原始结构"
+                                            title="复制原始结构"
                                             value={prettyJSON(tool.input_schema)}
                                           />
                                           <pre className="schema-code">
@@ -1350,11 +1526,11 @@ export default function App() {
 
             {section === "tool_groups" && data.toolGroups ? (
               <SectionCard
-                title="Configured tool groups"
+                title="工具组"
                 subtitle=""
                 action={
                   <button className="primary-action" onClick={openToolGroupModal} type="button">
-                    + Add Tool Group
+                    + 添加工具组
                   </button>
                 }
               >
@@ -1366,10 +1542,10 @@ export default function App() {
                       <thead>
                         <tr>
                           <th aria-hidden="true" className="expand-column"></th>
-                          <th>Group</th>
-                          <th>Tools</th>
-                          <th>Description</th>
-                          <th>Actions</th>
+                          <th>工具组</th>
+                          <th>工具数量</th>
+                          <th>描述</th>
+                          <th>操作</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1392,18 +1568,18 @@ export default function App() {
                                   <strong>{group.tool_count}</strong>
                                 </td>
                                 <td>
-                                  <div className="clamped-description" title={group.description || "No description"}>
-                                    {group.description || "No description"}
+                                  <div className="clamped-description" title={group.description || "暂无描述"}>
+                                    {group.description || "暂无描述"}
                                   </div>
                                 </td>
                                 <td>
                                   <div className="row-actions" onClick={(event) => event.stopPropagation()}>
                                     <button
-                                      aria-label="Delete tool group"
+                                      aria-label="删除工具组"
                                       className="danger-action icon-button danger-icon-button"
                                       disabled={isBusy(`tool-group-delete:${group.name}`)}
                                       onClick={() => void deleteToolGroup(group)}
-                                      title="Delete tool group"
+                                      title="删除工具组"
                                       type="button"
                                     >
                                       <TrashIcon />
@@ -1416,30 +1592,30 @@ export default function App() {
                                   <td className="tool-expanded-cell" colSpan={5}>
                                     <div className="tool-detail-panel">
                                       <div className="tool-detail-header">
-                                        <p className="panel-label">Tool group details</p>
+                                        <p className="panel-label">工具组详情</p>
                                       </div>
                                       {group.description ? (
                                         <dl className="tool-detail-meta">
                                           <div className="tool-detail-description">
-                                            <dt>Description</dt>
+                                            <dt>描述</dt>
                                             <dd>{group.description}</dd>
                                           </div>
                                         </dl>
                                       ) : null}
                                       <div className="tool-schema-section">
                                         <div className="tool-schema-header">
-                                          <h4>MCP endpoints</h4>
+                                          <h4>MCP 接入点</h4>
                                         </div>
                                         <div className="tool-group-endpoints">
                                           <div className="tool-group-endpoint-row">
-                                            <span className="tool-group-endpoint-label">Streamable HTTP</span>
+                                            <span className="tool-group-endpoint-label">可流式 HTTP</span>
                                             <div className="tool-group-endpoint-value">
                                               <code className="detail-target-code" title={group.streamable_http_endpoint}>
                                                 {group.streamable_http_endpoint}
                                               </code>
                                               <CopyButton
-                                                ariaLabel="Copy Streamable HTTP endpoint"
-                                                title="Copy Streamable HTTP endpoint"
+                                                ariaLabel="复制可流式 HTTP 接入点"
+                                                title="复制可流式 HTTP 接入点"
                                                 value={group.streamable_http_endpoint}
                                               />
                                             </div>
@@ -1452,8 +1628,8 @@ export default function App() {
                                                   {group.sse_endpoint}
                                                 </code>
                                                 <CopyButton
-                                                  ariaLabel="Copy SSE endpoint"
-                                                  title="Copy SSE endpoint"
+                                                  ariaLabel="复制 SSE 接入点"
+                                                  title="复制 SSE 接入点"
                                                   value={group.sse_endpoint}
                                                 />
                                               </div>
@@ -1462,8 +1638,8 @@ export default function App() {
                                                   {group.sse_message_endpoint}
                                                 </code>
                                                 <CopyButton
-                                                  ariaLabel="Copy SSE message endpoint"
-                                                  title="Copy SSE message endpoint"
+                                                  ariaLabel="复制 SSE 消息接入点"
+                                                  title="复制 SSE 消息接入点"
                                                   value={group.sse_message_endpoint}
                                                 />
                                               </div>
@@ -1474,7 +1650,7 @@ export default function App() {
 
                                       <div className="tool-schema-section">
                                         <div className="tool-schema-header">
-                                          <h4>Included tools</h4>
+                                          <h4>包含的工具</h4>
                                         </div>
                                         {group.tools.length > 0 ? (
                                           <div className="schema-field-list">
@@ -1489,7 +1665,7 @@ export default function App() {
                                                 <dl className="schema-field-meta">
                                                   {tool.description ? (
                                                     <div>
-                                                      <dt>Description</dt>
+                                                      <dt>描述</dt>
                                                       <dd>{tool.description}</dd>
                                                     </div>
                                                   ) : null}
@@ -1498,7 +1674,7 @@ export default function App() {
                                             ))}
                                           </div>
                                         ) : (
-                                          <p className="empty-inline">No tools in this group.</p>
+                                          <p className="empty-inline">此工具组中没有工具。</p>
                                         )}
                                       </div>
                                     </div>
@@ -1517,14 +1693,14 @@ export default function App() {
 
             {section === "prompts" && data.prompts ? (
               <SectionCard
-                title="Prompts"
-                subtitle="Discovered prompt templates"
+                title="提示词"
+                subtitle="已发现的提示词模板"
                 action={
                   <div className="toolbar-cluster">
                     <input
                       className="table-filter compact-filter"
                       onChange={(event) => setPromptFilter(event.target.value)}
-                      placeholder="Search prompts"
+                      placeholder="搜索提示词"
                       value={promptFilter}
                     />
                   </div>
@@ -1538,12 +1714,12 @@ export default function App() {
                       <thead>
                         <tr>
                           <th aria-hidden="true" className="expand-column"></th>
-                          <th>Prompt</th>
-                          <th>Canonical name</th>
-                          <th>Server</th>
-                          <th>Description</th>
-                          <th>Status</th>
-                          <th>Actions</th>
+                          <th>提示词</th>
+                          <th>规范名称</th>
+                          <th>服务器</th>
+                          <th>描述</th>
+                          <th>状态</th>
+                          <th>操作</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1580,11 +1756,11 @@ export default function App() {
                                 <td>
                                   <div className="tool-state-line">
                                     <StatusBadge
-                                      text={prompt.enabled ? "Enabled" : "Disabled"}
+                                      text={prompt.enabled ? "已启用" : "已停用"}
                                       tone={prompt.enabled ? "good" : "muted"}
                                     />
                                     {!prompt.server_enabled ? (
-                                      <StatusBadge text="Server disabled" tone="warn" />
+                                      <StatusBadge text="服务器已停用" tone="warn" />
                                     ) : null}
                                   </div>
                                 </td>
@@ -1594,8 +1770,8 @@ export default function App() {
                                     onClick={(event) => event.stopPropagation()}
                                   >
                                     <CopyButton
-                                      ariaLabel="Copy canonical name"
-                                      title="Copy canonical name"
+                                      ariaLabel="复制规范名称"
+                                      title="复制规范名称"
                                       value={prompt.canonical_name}
                                     />
                                     <button
@@ -1605,10 +1781,10 @@ export default function App() {
                                       type="button"
                                     >
                                       {isBusy(`prompt-toggle:${prompt.canonical_name}`)
-                                        ? "Saving..."
+                                        ? "保存中..."
                                         : prompt.enabled
-                                          ? "Disable"
-                                          : "Enable"}
+                                          ? "停用"
+                                          : "启用"}
                                     </button>
                                   </div>
                                 </td>
@@ -1618,19 +1794,19 @@ export default function App() {
                                   <td className="tool-expanded-cell" colSpan={7}>
                                     <div className="tool-detail-panel">
                                       <div className="tool-detail-header">
-                                        <p className="panel-label">Prompt details</p>
+                                        <p className="panel-label">提示词详情</p>
                                       </div>
 
                                       <dl className="tool-detail-meta">
                                         <div className="tool-detail-description">
-                                          <dt>Description</dt>
+                                          <dt>描述</dt>
                                           <dd>{promptDescription(prompt)}</dd>
                                         </div>
                                       </dl>
 
                                       <div className="tool-schema-section">
                                         <div className="tool-schema-header">
-                                          <h4>Arguments</h4>
+                                          <h4>参数</h4>
                                         </div>
                                         {fields.length > 0 ? (
                                           <div className="schema-field-list">
@@ -1644,18 +1820,18 @@ export default function App() {
                                                 </div>
                                                 <dl className="schema-field-meta">
                                                   <div>
-                                                    <dt>Required</dt>
-                                                    <dd>{field.required ? "yes" : "no"}</dd>
+                                                    <dt>必填</dt>
+                                                    <dd>{field.required ? "是" : "否"}</dd>
                                                   </div>
                                                   {field.description ? (
                                                     <div>
-                                                      <dt>Description</dt>
+                                                      <dt>描述</dt>
                                                       <dd>{field.description}</dd>
                                                     </div>
                                                   ) : null}
                                                   {field.enumValues?.length ? (
                                                     <div>
-                                                      <dt>Enum</dt>
+                                                      <dt>枚举</dt>
                                                       <dd>
                                                         <code>{field.enumValues.join(", ")}</code>
                                                       </dd>
@@ -1663,7 +1839,7 @@ export default function App() {
                                                   ) : null}
                                                   {field.defaultValue ? (
                                                     <div>
-                                                      <dt>Default</dt>
+                                                      <dt>默认值</dt>
                                                       <dd>
                                                         <code>{field.defaultValue}</code>
                                                       </dd>
@@ -1671,7 +1847,7 @@ export default function App() {
                                                   ) : null}
                                                   {field.note ? (
                                                     <div>
-                                                      <dt>Notes</dt>
+                                                      <dt>备注</dt>
                                                       <dd>{field.note}</dd>
                                                     </div>
                                                   ) : null}
@@ -1680,16 +1856,16 @@ export default function App() {
                                             ))}
                                           </div>
                                         ) : (
-                                          <p className="empty-inline">No arguments.</p>
+                                          <p className="empty-inline">没有参数。</p>
                                         )}
                                       </div>
 
                                       <details className="raw-schema-disclosure">
-                                        <summary>Raw arguments</summary>
+                                        <summary>原始参数</summary>
                                         <div className="raw-schema-actions">
                                           <CopyButton
-                                            ariaLabel="Copy raw arguments"
-                                            title="Copy raw arguments"
+                                            ariaLabel="复制原始参数"
+                                            title="复制原始参数"
                                             value={prettyPromptArguments(prompt.arguments)}
                                           />
                                         </div>
@@ -1712,18 +1888,18 @@ export default function App() {
             ) : null}
 
             {section === "resources" && data.resources ? (
-              <SectionCard title="Resources" subtitle="Discovered MCP resources">
+              <SectionCard title="资源" subtitle="已发现的 MCP 资源">
                 {data.resources.empty_state && data.resources.resources.length === 0 ? (
                   <EmptyStateCard emptyState={data.resources.empty_state} />
                 ) : (
                   <table className="data-table compact-table resources-table">
                     <thead>
                       <tr>
-                        <th>Name</th>
+                        <th>名称</th>
                         <th>URI</th>
-                        <th>Server</th>
+                        <th>服务器</th>
                         <th>MIME</th>
-                        <th>Description</th>
+                        <th>描述</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1736,15 +1912,15 @@ export default function App() {
                                 {resource.uri}
                               </code>
                               <CopyButton
-                                ariaLabel="Copy resource URI"
-                                title="Copy resource URI"
+                                ariaLabel="复制资源 URI"
+                                title="复制资源 URI"
                                 value={resource.uri}
                               />
                             </div>
                           </td>
                           <td>{resource.server}</td>
                           <td>
-                            <code>{resource.mime_type || "Unknown"}</code>
+                            <code>{resource.mime_type || "未知"}</code>
                           </td>
                           <td>{resourceDescription(resource)}</td>
                         </tr>
@@ -1757,39 +1933,39 @@ export default function App() {
 
             {section === "diagnostics" && diagnostics ? (
               <>
-                <SectionCard title="System Info" subtitle="Runtime details">
+                <SectionCard title="系统信息" subtitle="运行时概览">
                   <div className="diagnostics-grid compact-diagnostics-grid">
                     <div className="diag-card compact-metric">
-                      <span>Version</span>
+                      <span>版本</span>
                       <strong>{shortVersion(diagnostics.version)}</strong>
                     </div>
                     <div className="diag-card compact-metric">
-                      <span>Mode</span>
+                      <span>模式</span>
                       <strong>{diagnostics.mode}</strong>
                     </div>
                     <div className="diag-card compact-metric">
-                      <span>Database</span>
+                      <span>数据库</span>
                       <strong>{diagnostics.database}</strong>
                     </div>
                   </div>
                 </SectionCard>
 
-                <SectionCard title="Runtime details" subtitle="System information">
+                <SectionCard title="运行时详情" subtitle="系统信息">
                   <dl className="diagnostic-list compact-diagnostic-list">
                     <div>
-                      <dt>Full build</dt>
+                      <dt>完整版本</dt>
                       <dd>
                         <code>{diagnostics.version}</code>
                       </dd>
                     </div>
                     <div>
-                      <dt>Global MCP Endpoint</dt>
+                      <dt>全局 MCP 接入点</dt>
                       <dd>
                         <code>{diagnostics.primary_endpoint}</code>
                       </dd>
                     </div>
                     <div>
-                      <dt>Enabled transports</dt>
+                      <dt>已启用传输协议</dt>
                       <dd>
                         <code>{diagnostics.enabled_transports.join(", ")}</code>
                       </dd>
@@ -1806,17 +1982,17 @@ export default function App() {
             <section className="modal-panel" onClick={(event) => event.stopPropagation()}>
               <div className="modal-header">
                 <div>
-                  <p className="panel-label">Tool Groups</p>
-                  <h2>Add Tool Group</h2>
+                  <p className="panel-label">工具组</p>
+                  <h2>添加工具组</h2>
                 </div>
                 <button className="secondary-action" onClick={closeToolGroupModal} type="button">
-                  Close
+                  关闭
                 </button>
               </div>
 
               <div className="modal-form">
                 <label className="form-field">
-                  <span>Group name</span>
+                  <span>工具组名称</span>
                   <input
                     className="table-filter form-input"
                     onChange={(event) => setToolGroupForm((current) => ({ ...current, name: event.target.value }))}
@@ -1826,13 +2002,13 @@ export default function App() {
                 </label>
 
                 <label className="form-field">
-                  <span>Description</span>
+                  <span>描述</span>
                   <input
                     className="table-filter form-input"
                     onChange={(event) =>
                       setToolGroupForm((current) => ({ ...current, description: event.target.value }))
                     }
-                    placeholder="Tools useful for coding workflows"
+                    placeholder="适合编程工作流的工具"
                     value={toolGroupForm.description}
                   />
                 </label>
@@ -1840,7 +2016,7 @@ export default function App() {
                 <div className="tool-group-builder">
                   <div className="tool-group-selector panel">
                     <div className="tool-group-selector-header">
-                      <strong>Available tools</strong>
+                      <strong>可用工具</strong>
                     </div>
                     {(data.tools?.tools.length ?? 0) > 0 ? (
                       <>
@@ -1848,7 +2024,7 @@ export default function App() {
                           <input
                             className="table-filter compact-filter"
                             onChange={(event) => setToolGroupToolFilter(event.target.value)}
-                            placeholder="Search tools"
+                            placeholder="搜索工具"
                             value={toolGroupToolFilter}
                           />
                           <select
@@ -1856,7 +2032,7 @@ export default function App() {
                             onChange={(event) => setToolGroupToolServerFilter(event.target.value)}
                             value={toolGroupToolServerFilter}
                           >
-                            <option value="all">All servers</option>
+                            <option value="all">全部服务器</option>
                             {uniqueToolServers.map((server) => (
                               <option key={server} value={server}>
                                 {server}
@@ -1885,13 +2061,13 @@ export default function App() {
                         </div>
                       </>
                     ) : (
-                      <p className="empty-inline">Register MCP servers first so tools are available to group.</p>
+                      <p className="empty-inline">请先注册 MCP 服务器，工具才可加入工具组。</p>
                     )}
                   </div>
 
                   <div className="tool-group-selector panel">
                     <div className="tool-group-selector-header">
-                      <strong>Selected tools</strong>
+                      <strong>已选工具</strong>
                     </div>
                     {toolGroupForm.selectedTools.length > 0 ? (
                       <div className="selected-tool-list">
@@ -1903,12 +2079,12 @@ export default function App() {
                             type="button"
                           >
                             <code>{toolName}</code>
-                            <span>Remove</span>
+                            <span>移除</span>
                           </button>
                         ))}
                       </div>
                     ) : (
-                      <p className="empty-inline">Select at least one tool.</p>
+                      <p className="empty-inline">请至少选择一个工具。</p>
                     )}
                   </div>
                 </div>
@@ -1918,7 +2094,7 @@ export default function App() {
 
               <div className="modal-footer">
                 <button className="secondary-action" onClick={closeToolGroupModal} type="button">
-                  Cancel
+                  取消
                 </button>
                 <button
                   className="primary-action"
@@ -1926,7 +2102,7 @@ export default function App() {
                   onClick={() => void submitToolGroup()}
                   type="button"
                 >
-                  {isBusy("tool-group-create") ? "Saving..." : "+ Add Tool Group"}
+                  {isBusy("tool-group-create") ? "保存中..." : "+ 添加工具组"}
                 </button>
               </div>
             </section>
@@ -1935,35 +2111,34 @@ export default function App() {
 
         {registerOpen ? (
           <div className="modal-backdrop" onClick={closeRegisterModal} role="presentation">
-            <section className="modal-panel" onClick={(event) => event.stopPropagation()}>
+            <section aria-labelledby="server-modal-title" aria-modal="true" className="modal-panel" onClick={(event) => event.stopPropagation()} role="dialog">
               <div className="modal-header">
                 <div>
-                  <p className="panel-label">Add server</p>
-                  <h2>{registerOAuth ? "Complete OAuth authorization" : "Register an MCP server"}</h2>
+                  <p className="panel-label">{editingServer ? "编辑服务器" : "添加服务器"}</p>
+                  <h2 id="server-modal-title">{registerOAuth ? "完成 OAuth 授权" : editingServer ? "修改 MCP 服务器" : "注册 MCP 服务器"}</h2>
                 </div>
-                <button className="secondary-action" onClick={closeRegisterModal} type="button">
-                  Close
+                <button className="secondary-action" disabled={isBusy("register-server")} onClick={closeRegisterModal} type="button">
+                  关闭
                 </button>
               </div>
 
               {registerOAuth ? (
                 <div className="modal-form oauth-step">
                   <p className="oauth-message">
-                    This MCP server requires OAuth authorization. Continue in your browser to complete
-                    registration.
+                    此 MCP 服务器需要 OAuth 授权。请在浏览器中继续完成注册。
                   </p>
                   <div className="oauth-status-card">
                     <div>
-                      <span className="oauth-status-label">Status</span>
+                        <span className="oauth-status-label">状态</span>
                       <strong>
                         {registerOAuth.hasOpenedBrowser
-                          ? "Waiting for OAuth authorization..."
-                          : "Authorization required"}
+                          ? "等待 OAuth 授权..."
+                          : "需要授权"}
                       </strong>
                     </div>
                     {registerOAuth.authorization.expires_at ? (
                       <p className="oauth-status-meta">
-                        Expires {new Date(registerOAuth.authorization.expires_at).toLocaleTimeString()}
+                        将于 {new Date(registerOAuth.authorization.expires_at).toLocaleTimeString()} 过期
                       </p>
                     ) : null}
                   </div>
@@ -1972,25 +2147,76 @@ export default function App() {
               ) : (
                 <>
                   <div className="modal-form">
+                    {editingServer ? (
+                      <p className="muted-copy">
+                        名称和传输协议保持不变。已保存的参数、网址、令牌及键值不回显；未修改的内容会保留。
+                        保存后会断开旧连接，下一次调用使用新配置。工具组关联和启用状态保留，工具列表不会自动重新发现。
+                      </p>
+                    ) : (
+                      <>
                     <label className="form-field">
-                      <span>Server name</span>
+                      <span>粘贴 MCP 配置（JSON 或 TOML）</span>
+                      <textarea
+                        aria-describedby={mcpConfigError ? "mcp-config-import-error" : "mcp-config-import-hint"}
+                        className="table-filter form-input form-textarea"
+                        onChange={(event) => {
+                          setMcpConfigText(event.target.value);
+                          setMcpConfigError("");
+                        }}
+                        onPaste={handleMcpConfigPaste}
+                        placeholder="粘贴 mcpServers JSON、OpenCode 配置或 Codex TOML，即可自动填写此表单。"
+                        value={mcpConfigText}
+                      />
+                    </label>
+                    {mcpConfigError ? (
+                      <p className="form-error" id="mcp-config-import-error">
+                        {mcpConfigError}
+                      </p>
+                    ) : (
+                      <p className="muted-copy" id="mcp-config-import-hint">
+                        粘贴可识别的配置后会自动填入下方表单。请检查信息，并逐个添加服务器。
+                      </p>
+                    )}
+                    {importedServers.length > 1 ? (
+                      <label className="form-field">
+                        <span>已识别 {importedServers.length} 个服务器，请选择一个添加</span>
+                        <select
+                          className="table-filter form-input compact-select"
+                          onChange={(event) => handleImportedServerSelect(Number(event.target.value))}
+                          value={selectedImportedServer}
+                        >
+                          {importedServers.map((server, index) => (
+                            <option key={`${server.name}-${index}`} value={index}>
+                              {server.name}（{server.transport}）
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : importedServers.length === 1 ? (
+                      <p className="muted-copy">已识别 {importedServers[0].name}；请检查下方信息后再添加。</p>
+                    ) : null}
+                      </>
+                    )}
+                    <label className="form-field">
+                        <span>服务器名称</span>
                       <input
                         className="table-filter form-input"
                         onChange={(event) => updateRegisterField("name", event.target.value)}
+                        disabled={Boolean(editingServer)}
                         placeholder={registerForm.transport === "streamable_http" ? "context7" : "filesystem"}
                         value={registerForm.name}
                       />
                     </label>
 
                     <label className="form-field">
-                      <span>Description</span>
+                        <span>描述</span>
                       <input
                         className="table-filter form-input"
                         onChange={(event) => updateRegisterField("description", event.target.value)}
                         placeholder={
                           registerForm.transport === "streamable_http"
-                            ? "context7 mcp server"
-                            : "Local filesystem access"
+                            ? "Context7 MCP 服务器"
+                            : "本地文件系统访问"
                         }
                         value={registerForm.description}
                       />
@@ -1998,7 +2224,7 @@ export default function App() {
 
                     <div className="form-grid">
                       <label className="form-field">
-                        <span>Transport</span>
+                        <span>传输协议</span>
                         <select
                           className="table-filter form-input compact-select"
                           onChange={(event) =>
@@ -2008,6 +2234,7 @@ export default function App() {
                             )
                           }
                           value={registerForm.transport}
+                          disabled={Boolean(editingServer)}
                         >
                           <option value="stdio">stdio</option>
                           <option value="streamable_http">streamable_http</option>
@@ -2016,7 +2243,7 @@ export default function App() {
                       </label>
 
                       <label className="form-field">
-                        <span>Session mode</span>
+                        <span>连接生命周期</span>
                         <select
                           className="table-filter form-input compact-select"
                           onChange={(event) =>
@@ -2027,16 +2254,19 @@ export default function App() {
                           }
                           value={registerForm.session_mode}
                         >
-                          <option value="stateless">stateless</option>
-                          <option value="stateful">stateful</option>
+                          <option value="stateless">调用时启动并关闭</option>
+                          <option value="stateful">首次调用启动后保持连接</option>
                         </select>
+                        <small className="muted-copy">
+                          注册时会临时连接以发现功能。调用时启动模式每次使用后关闭连接；保持连接模式按需建立并复用连接，空闲超时或连接异常后会重建，并非随 MCPJungle 启动即常驻。
+                        </small>
                       </label>
                     </div>
 
                     {registerForm.transport === "stdio" ? (
                       <>
                         <label className="form-field">
-                          <span>Command</span>
+                          <span>启动命令</span>
                           <input
                             className="table-filter form-input"
                             onChange={(event) => updateRegisterField("command", event.target.value)}
@@ -2045,43 +2275,59 @@ export default function App() {
                           />
                         </label>
 
-                        <label className="form-field">
-                          <span>Arguments</span>
+                        <div className="form-field">
+                          <span>参数</span>
+                          {editingServer ? (
+                            <label className="form-check">
+                              <input
+                                checked={replaceArgs}
+                                onChange={(event) => setReplaceArgs(event.target.checked)}
+                                type="checkbox"
+                              />
+                              替换已保存的参数（{editingServer.config_summary.argument_count ?? 0} 项）；勾选后留空可清空
+                            </label>
+                          ) : null}
                           <textarea
+                            aria-label="参数"
                             className="table-filter form-input form-textarea"
+                            disabled={Boolean(editingServer) && !replaceArgs}
                             onChange={(event) => updateRegisterField("args_text", event.target.value)}
                             placeholder="-y&#10;@modelcontextprotocol/server-filesystem"
                             value={registerForm.args_text}
                           />
-                        </label>
+                        </div>
 
                         <div className="form-field">
-                          <span>Environment variables</span>
+                          <span>环境变量</span>
                           <div className="key-value-list">
                             {registerForm.env_rows.map((row, index) => (
                               <div className="key-value-row" key={`env-${index}`}>
                                 <input
+                                  aria-label={`环境变量名称 ${index + 1}`}
                                   className="table-filter form-input"
                                   onChange={(event) =>
                                     updateKeyValueRow("env_rows", index, "key", event.target.value)
                                   }
-                                  placeholder="KEY"
+                                  placeholder="变量名"
                                   value={row.key}
                                 />
                                 <input
+                                  aria-label={`环境变量 ${row.key || index + 1} 的值`}
                                   className="table-filter form-input"
                                   onChange={(event) =>
                                     updateKeyValueRow("env_rows", index, "value", event.target.value)
                                   }
-                                  placeholder="value"
+                                  placeholder={editingServer?.config_summary.env_keys?.includes(row.key) ? "已保存，留空保留" : "值"}
+                                  type={editingServer ? "password" : "text"}
                                   value={row.value}
                                 />
                                 <button
+                                  aria-label={`移除环境变量 ${row.key || index + 1}`}
                                   className="secondary-action"
                                   onClick={() => removeKeyValueRow("env_rows", index)}
                                   type="button"
                                 >
-                                  Remove
+                                  移除
                                 </button>
                               </div>
                             ))}
@@ -2091,65 +2337,91 @@ export default function App() {
                             onClick={() => addKeyValueRow("env_rows")}
                             type="button"
                           >
-                            Add env var
+                            添加环境变量
                           </button>
                         </div>
                       </>
                     ) : (
                       <>
                         <label className="form-field">
-                          <span>Target URL</span>
+                          <span>{editingServer ? "目标网址（留空保留）" : "目标网址"}</span>
                           <input
                             className="table-filter form-input"
                             onChange={(event) => updateRegisterField("url", event.target.value)}
                             placeholder={
-                              registerForm.transport === "streamable_http"
+                              editingServer?.config_summary.target ?? (registerForm.transport === "streamable_http"
                                 ? "https://mcp.context7.com/mcp"
-                                : "http://127.0.0.1:8000/mcp"
+                                : "http://127.0.0.1:8000/mcp")
                             }
                             value={registerForm.url}
                           />
                         </label>
 
-                        <label className="form-field">
-                          <span>Bearer token</span>
+                        <div className="form-field">
+                          <span>Bearer 令牌</span>
                           <input
+                            aria-label="Bearer 令牌"
                             className="table-filter form-input"
                             onChange={(event) => updateRegisterField("bearer_token", event.target.value)}
-                            placeholder="Optional"
+                            placeholder={editingServer ? "留空保留已保存的令牌" : "可选"}
+                            disabled={Boolean(editingServer) && clearBearerToken}
                             type="password"
                             value={registerForm.bearer_token}
                           />
-                        </label>
+                          {editingServer ? (
+                            <label className="form-check">
+                              <input
+                                checked={clearBearerToken}
+                                onChange={(event) => setClearBearerToken(event.target.checked)}
+                                type="checkbox"
+                              />
+                              清除已保存的 Bearer 令牌
+                            </label>
+                          ) : null}
+                        </div>
 
                         {registerForm.transport === "streamable_http" ? (
                           <div className="form-field">
-                            <span>Headers</span>
+                            <span>请求头</span>
+                            {editingServer ? (
+                              <label className="form-check">
+                                <input
+                                  checked={clearAuthorizationHeader}
+                                  onChange={(event) => setClearAuthorizationHeader(event.target.checked)}
+                                  type="checkbox"
+                                />
+                                清除 Authorization 请求头（如已配置；此项优先于下方同名设置）
+                              </label>
+                            ) : null}
                             <div className="key-value-list">
                               {registerForm.header_rows.map((row, index) => (
                                 <div className="key-value-row" key={`header-${index}`}>
                                   <input
+                                    aria-label={`请求头名称 ${index + 1}`}
                                     className="table-filter form-input"
                                     onChange={(event) =>
                                       updateKeyValueRow("header_rows", index, "key", event.target.value)
                                     }
-                                    placeholder="Header"
+                                    placeholder="请求头名称"
                                     value={row.key}
                                   />
                                   <input
+                                    aria-label={`请求头 ${row.key || index + 1} 的值`}
                                     className="table-filter form-input"
                                     onChange={(event) =>
                                       updateKeyValueRow("header_rows", index, "value", event.target.value)
                                     }
-                                    placeholder="Value"
+                                    placeholder={editingServer?.config_summary.header_keys?.some((key) => key.toLowerCase() === row.key.trim().toLowerCase()) ? "已保存，留空保留" : "值"}
+                                    type={editingServer ? "password" : "text"}
                                     value={row.value}
                                   />
                                   <button
+                                    aria-label={`移除请求头 ${row.key || index + 1}`}
                                     className="secondary-action"
                                     onClick={() => removeKeyValueRow("header_rows", index)}
                                     type="button"
                                   >
-                                    Remove
+                                    移除
                                   </button>
                                 </div>
                               ))}
@@ -2159,14 +2431,14 @@ export default function App() {
                               onClick={() => addKeyValueRow("header_rows")}
                               type="button"
                             >
-                              Add header
+                              添加请求头
                             </button>
                           </div>
                         ) : null}
                       </>
                     )}
 
-                    {registerError ? <p className="form-error">{registerError}</p> : null}
+                    {registerError ? <p className="form-error" role="alert">{registerError}</p> : null}
                   </div>
                 </>
               )}
@@ -2176,19 +2448,19 @@ export default function App() {
                   <>
                     <button
                       className="secondary-action"
-                      onClick={() => resetRegisterOAuthStep("Start registration again to retry OAuth.")}
+                      onClick={() => resetRegisterOAuthStep("请重新开始注册以重试 OAuth。")}
                       type="button"
                     >
-                      Start over
+                      重新开始
                     </button>
                     <button className="primary-action" onClick={startRegisterOAuth} type="button">
-                      {registerOAuth.hasOpenedBrowser ? "Open OAuth again" : "Continue OAuth"}
+                      {registerOAuth.hasOpenedBrowser ? "再次打开 OAuth" : "继续 OAuth"}
                     </button>
                   </>
                 ) : (
                   <>
-                    <button className="secondary-action" onClick={closeRegisterModal} type="button">
-                      Cancel
+                    <button className="secondary-action" disabled={isBusy("register-server")} onClick={closeRegisterModal} type="button">
+                      取消
                     </button>
                     <button
                       className="primary-action"
@@ -2196,7 +2468,7 @@ export default function App() {
                       onClick={() => void submitRegisterServer()}
                       type="button"
                     >
-                      {isBusy("register-server") ? "Registering..." : "+ Add Server"}
+                      {isBusy("register-server") ? "保存中..." : editingServer ? "保存修改" : "+ 添加服务器"}
                     </button>
                   </>
                 )}

@@ -166,6 +166,17 @@ export interface DashboardRegisterServerInput {
   session_mode?: "stateless" | "stateful";
 }
 
+export interface DashboardUpdateServerInput {
+  description?: string;
+  session_mode?: "stateless" | "stateful";
+  command?: string;
+  args?: string[];
+  env?: Record<string, string | null>;
+  url?: string;
+  bearer_token?: string;
+  headers?: Record<string, string | null>;
+}
+
 export interface DashboardCreateToolGroupInput {
   name: string;
   description?: string;

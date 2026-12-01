@@ -1,7 +1,9 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -73,6 +75,33 @@ func (s *Server) dashboardRegisterServerHandler() gin.HandlerFunc {
 			Transport:   string(server.Transport),
 			Enabled:     server.Enabled,
 			Description: server.Description,
+		})
+	}
+}
+
+func (s *Server) dashboardUpdateServerHandler() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var input *types.UpdateServerInput
+		decoder := json.NewDecoder(c.Request.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil || input == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid server update; name and transport cannot be changed"})
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "expected a single server update object"})
+			return
+		}
+		server, err := s.mcpService.UpdateDashboardServer(c, c.Param("name"), input)
+		if err != nil {
+			handleServiceError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"name":        server.Name,
+			"transport":   server.Transport,
+			"enabled":     server.Enabled,
+			"description": server.Description,
 		})
 	}
 }

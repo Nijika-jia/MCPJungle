@@ -266,7 +266,7 @@ func (m *MCPService) setMcpServerEnabled(name string, enabled bool) error {
 		return nil
 	}
 	server.Enabled = enabled
-	if err := m.db.Save(server).Error; err != nil {
+	if err := m.db.Model(server).Update("enabled", enabled).Error; err != nil {
 		return fmt.Errorf("failed to set server %s enabled=%t: %w", name, enabled, err)
 	}
 	return nil

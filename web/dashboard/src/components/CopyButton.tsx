@@ -38,7 +38,7 @@ function CopyIcon({ copied }: { copied: boolean }) {
 
 export function CopyButton({
   value,
-  ariaLabel = "Copy",
+  ariaLabel = "复制",
   title,
 }: {
   value: string;
@@ -59,10 +59,10 @@ export function CopyButton({
 
   return (
     <button
-      aria-label={copied ? "Copied" : ariaLabel}
+      aria-label={copied ? "已复制" : ariaLabel}
       className="copy-button icon-button"
       onClick={handleCopy}
-      title={copied ? "Copied" : title ?? ariaLabel}
+      title={copied ? "已复制" : title ?? ariaLabel}
       type="button"
     >
       <CopyIcon copied={copied} />
