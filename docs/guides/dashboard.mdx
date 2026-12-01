@@ -15,3 +15,15 @@ The Dashboard is currently only supported when running mcpjungle in [development
   Dashboard is currently a Beta feature. The CLI remains the most complete management interface today, and the Dashboard UI is also available for local/dev visibility and common management tasks.
   Please report any issues or feedback you have.
 </Note>
+
+## Edit a registered server
+
+In the server list, select **编辑** (Edit), change the connection settings, and select **保存修改** (Save changes). The server name and transport cannot be changed. Saving preserves the enabled state, discovered tools, prompts, resources, and tool-group memberships. It closes any cached upstream session so the next call uses the new settings. Saving does not reconnect to the upstream or rediscover its capabilities.
+
+The form does not display saved argument values, full URLs, bearer tokens, environment values, or header values. Leave these settings unchanged to preserve them:
+
+- To replace STDIO arguments, select the replacement checkbox and enter one argument per line. An empty replacement clears the argument list.
+- Leave the URL or bearer-token field empty to preserve the saved value. Select the clear-token checkbox to remove a bearer token.
+- Existing environment variables and HTTP headers show only their names. Enter a value to replace it, or remove the row to delete the entry. The `Authorization` header is hidden even by name; use its separate clear checkbox to remove it. Clearing a bearer token does not remove a custom `Authorization` header. SSE does not support custom headers.
+
+The development-only dashboard API accepts `PATCH /api/dashboard/servers/:name`. Omitted fields are preserved; `args: []` clears arguments, `bearer_token: ""` clears the token, and a `null` value in `env` or `headers` deletes that key. Names, transports, and unknown fields are rejected. Dashboard responses contain sanitized summaries rather than saved credentials.

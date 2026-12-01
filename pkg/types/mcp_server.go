@@ -99,6 +99,19 @@ type RegisterServerInput struct {
 	OAuthScopes []string `json:"oauth_scopes,omitempty"`
 }
 
+// UpdateServerInput patches an existing server without replacing its identity or discovered entities.
+// Omitted fields preserve their saved values. A nil map value deletes that key.
+type UpdateServerInput struct {
+	Description *string            `json:"description"`
+	SessionMode *string            `json:"session_mode"`
+	Command     *string            `json:"command"`
+	Args        *[]string          `json:"args"`
+	Env         map[string]*string `json:"env"`
+	URL         *string            `json:"url"`
+	BearerToken *string            `json:"bearer_token"`
+	Headers     map[string]*string `json:"headers"`
+}
+
 // ServerMetadata represents the server metadata response
 type ServerMetadata struct {
 	Version string `json:"version"`

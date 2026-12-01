@@ -1,12 +1,12 @@
 import type { AppSection } from "@/lib/types";
 
 const items: Array<{ key: AppSection; label: string }> = [
-  { key: "servers", label: "Servers" },
-  { key: "tools", label: "Tools" },
-  { key: "tool_groups", label: "Tool Groups" },
-  { key: "prompts", label: "Prompts" },
-  { key: "resources", label: "Resources" },
-  { key: "diagnostics", label: "System Info" },
+  { key: "servers", label: "服务器" },
+  { key: "tools", label: "工具" },
+  { key: "tool_groups", label: "工具组" },
+  { key: "prompts", label: "提示词" },
+  { key: "resources", label: "资源" },
+  { key: "diagnostics", label: "系统信息" },
 ];
 
 export function NavSidebar({
@@ -21,15 +21,15 @@ export function NavSidebar({
   return (
     <aside className="sidebar">
       <div className="brand-lockup">
-        <img alt="MCPJungle logo" className="brand-logo" src={logoUrl} />
+        <img alt="MCPJungle 标志" className="brand-logo" src={logoUrl} />
         <div className="brand-title-row">
           <p className="brand-title">MCPJungle</p>
-          <span className="brand-beta" title="Dashboard frontend is currently in Beta">
-            Beta
+          <span className="brand-beta" title="控制台界面仍处于测试阶段">
+            测试版
           </span>
         </div>
       </div>
-      <nav className="nav-list" aria-label="Dashboard sections">
+      <nav className="nav-list" aria-label="控制台导航">
         {items.map((item) => (
           <button
             className={`nav-item ${active === item.key ? "is-active" : ""}`}
@@ -62,15 +62,15 @@ export function NavSidebar({
             strokeWidth="1.2"
           />
         </svg>
-        <span>Report Bugs</span>
+        <span>反馈问题</span>
       </a>
       <a
-        aria-label="Open MCPJungle documentation"
+        aria-label="打开 MCPJungle 文档"
         className="sidebar-link"
         href="https://docs.mcpjungle.com/"
         rel="noopener noreferrer"
         target="_blank"
-        title="Open MCPJungle documentation"
+        title="打开 MCPJungle 文档"
       >
         <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 16 16" width="16">
           <path
@@ -87,7 +87,7 @@ export function NavSidebar({
             strokeWidth="1.2"
           />
         </svg>
-        <span>Documentation</span>
+        <span>文档</span>
       </a>
     </aside>
   );
